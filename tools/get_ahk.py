@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sys
 import urllib.request
 import zipfile
@@ -34,6 +35,23 @@ def latest_version() -> str:
         return data["tag_name"].lstrip("v")
 
 
+def expected_sha256(ver: str, name: str) -> str:
+    """The published SHA256 of the zip: from a .sha256 file next to it if there
+    is one, otherwise from AutoHotkey's GitHub release for that version."""
+    try:
+        return get(BASE + name + ".sha256").decode().split()[0].strip().lower()
+    except Exception as e:
+        print(f"{name}.sha256 unavailable ({e}); using the GitHub release")
+    rel = json.loads(get(f"https://api.github.com/repos/AutoHotkey/AutoHotkey/releases/tags/v{ver}"))
+    m = re.search(r"([0-9A-Fa-f]{64})\s+" + re.escape(name), rel.get("body") or "")
+    if m:
+        return m.group(1).lower()
+    for a in rel.get("assets", []):
+        if a.get("name") == name and str(a.get("digest", "")).startswith("sha256:"):
+            return a["digest"].split(":", 1)[1].lower()
+    sys.exit(f"No published SHA256 found for {name}")
+
+
 def main():
     exe = os.path.join(OUT, "AutoHotkey64.exe")
     if os.path.exists(exe) and "--force" not in sys.argv:
@@ -45,7 +63,7 @@ def main():
     name = f"AutoHotkey_{ver}.zip"
     print("Downloading", name)
     blob = get(BASE + name)
-    expected = get(BASE + name + ".sha256").decode().split()[0].strip().lower()
+    expected = expected_sha256(ver, name)
     actual = hashlib.sha256(blob).hexdigest()
     if actual != expected:
         sys.exit(f"SHA256 mismatch for {name}: expected {expected}, got {actual}")
