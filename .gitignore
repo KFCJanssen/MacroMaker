@@ -13,3 +13,6 @@ macros.json
 # Built executables and release archives (attach these to GitHub Releases instead)
 *.exe
 *.zip
+
+# AutoHotkey engine (downloaded at build time by tools/get_ahk.py)
+ahk/

@@ -20,6 +20,8 @@ from macro_runner import MacroRunner, MacroStep
 from macro_recorder import MacroRecorder
 from mouse_jiggler import MouseJiggler
 from tray import TrayIcon, icon_path
+from scripts import (ScriptManager, NEW_SCRIPT_TEMPLATE, find_engine,
+                     engine_version)
 from app_support import (SingleInstance, load_settings, save_settings,
                          setup_logging, log)
 from hotkeys import HotkeyManager, AVAILABLE_KEYS
@@ -86,11 +88,12 @@ def _get_save_dir() -> str:
     os.makedirs(d, exist_ok=True)
     return d
 
-APP_VERSION = "1.8"
+APP_VERSION = "1.9"
 
 SAVE_DIR  = _get_save_dir()
 SAVE_FILE = os.path.join(SAVE_DIR, "macros.json")
 SETTINGS_FILE = os.path.join(SAVE_DIR, "settings.json")
+SCRIPTS_DIR = os.path.join(SAVE_DIR, "scripts")
 LOG_FILE  = os.path.join(SAVE_DIR, "error.log")
 
 
@@ -170,6 +173,10 @@ class StatusBadge(ctk.CTkFrame):
         self._dot.configure(text_color=color)
         self._label.configure(text=text if running else "Stopped",
                               text_color=color)
+
+    def set_error(self, text="Error"):
+        self._dot.configure(text_color=DANGER)
+        self._label.configure(text=text, text_color=DANGER)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -702,6 +709,351 @@ class SettingsPanel(ctk.CTkScrollableFrame):
 
     def cleanup(self):
         pass
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  SCRIPTS PANEL (AutoHotkey v2)
+# ─────────────────────────────────────────────────────────────────────────────
+class ScriptsPanel(ctk.CTkFrame):
+    def __init__(self, master, hotkey_mgr: HotkeyManager, **kwargs):
+        super().__init__(master, fg_color="transparent", **kwargs)
+        self._hk = hotkey_mgr
+        self._mgr = ScriptManager(SCRIPTS_DIR)
+        self._current = None          # file name of the script in the editor
+        self._dirty = False
+        self._loading = False
+        self._shown_output = None
+        self._build_ui()
+        self._reload_list()
+        self.after(500, self._poll)
+
+    # ── UI ────────────────────────────────────────────────────────────────────
+    def _build_ui(self):
+        ctk.CTkLabel(self, text="Scripts", font=FONT_TITLE,
+                     text_color=FG).pack(anchor="w", padx=24, pady=(20, 2))
+        ver = engine_version()
+        engine_txt = (f"AutoHotkey v{ver} is built in" if ver else
+                      "AutoHotkey v2 is built in" if find_engine() else
+                      "⚠ AutoHotkey engine not found in this copy")
+        ctk.CTkLabel(self,
+                     text=f"Run AutoHotkey v2 scripts without installing AutoHotkey. "
+                          f"{engine_txt}.",
+                     font=FONT_S, text_color=MUTED).pack(anchor="w", padx=24, pady=(0, 8))
+
+        # Packed before the body with side="bottom" so it stays visible and
+        # the editor shrinks instead when the window is short.
+        row = SettingsRow(self, "Pause Macro Maker's hotkeys while a script runs",
+                          "Lets scripts use F6–F9 without also starting the auto clicker or macros")
+        row.pack(side="bottom", fill="x", padx=24, pady=(8, 14))
+        self._pause_var = tk.BooleanVar(value=True)
+        row.add_widget(W10Toggle(row, variable=self._pause_var))
+
+        body = ctk.CTkFrame(self, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=24)
+
+        # Left: script list ------------------------------------------------------
+        left = ctk.CTkFrame(body, fg_color="transparent", width=200)
+        left.pack(side="left", fill="y")
+        left.pack_propagate(False)
+        tools = ctk.CTkFrame(left, fg_color="transparent")
+        tools.pack(fill="x", pady=(0, 6))
+        for i, (txt, cmd) in enumerate([("+ New", self._new), ("Import…", self._import),
+                                        ("📁 Folder", self._open_folder),
+                                        ("Delete", self._delete)]):
+            ctk.CTkButton(tools, text=txt, height=28, font=FONT_S, fg_color=CARD,
+                          hover_color=HOVER, border_width=1, border_color=BORDER,
+                          command=cmd).grid(row=i // 2, column=i % 2, padx=(0, 4),
+                                            pady=(0, 4), sticky="ew")
+        tools.grid_columnconfigure((0, 1), weight=1)
+
+        list_wrap = ctk.CTkFrame(left, fg_color=CARD, corner_radius=6,
+                                 border_width=1, border_color=BORDER)
+        list_wrap.pack(fill="both", expand=True)
+        self._list = tk.Listbox(list_wrap, selectbackground=PRIMARY,
+                                selectforeground="#FFFFFF", font=("Segoe UI", 10),
+                                relief="flat", bd=0, highlightthickness=0,
+                                activestyle="none", exportselection=False)
+        self._list.pack(fill="both", expand=True, padx=4, pady=4)
+        theme_tk(self._list, bg=CARD, fg=FG)
+        self._list.bind("<<ListboxSelect>>", self._on_select)
+        self._list.bind("<Double-Button-1>", lambda e: self._rename())
+        ctk.CTkLabel(left, text="Double-click to rename", font=FONT_XS,
+                     text_color=MUTED).pack(anchor="w", pady=(4, 0))
+
+        # Right: editor + output -------------------------------------------------
+        right = ctk.CTkFrame(body, fg_color="transparent")
+        right.pack(side="left", fill="both", expand=True, padx=(16, 0))
+
+        self._name_label = ctk.CTkLabel(right, text="", font=FONT_H,
+                                        text_color=FG, anchor="w")
+        self._name_label.pack(fill="x")
+
+        ed_wrap = ctk.CTkFrame(right, fg_color=CARD, corner_radius=6,
+                               border_width=1, border_color=BORDER)
+        self._editor = tk.Text(ed_wrap, font=("Consolas", 10), wrap="none",
+                               undo=True, relief="flat", bd=0, highlightthickness=0,
+                               tabs=("2c",), padx=8, pady=6)
+        ysb = ctk.CTkScrollbar(ed_wrap, command=self._editor.yview)
+        xsb = ctk.CTkScrollbar(ed_wrap, orientation="horizontal",
+                               command=self._editor.xview)
+        self._editor.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
+        ysb.pack(side="right", fill="y", pady=4)
+        xsb.pack(side="bottom", fill="x", padx=4)
+        self._editor.pack(fill="both", expand=True, padx=(4, 0), pady=(4, 0))
+        theme_tk(self._editor, bg=CARD, fg=FG, insertbackground=FG)
+        self._editor.bind("<<Modified>>", self._on_modified)
+        self._editor.bind("<Control-s>", lambda e: (self._save(), "break")[1])
+
+        actions = ctk.CTkFrame(right, fg_color="transparent")
+        self._run_btn = ctk.CTkButton(actions, text="▶   Run", font=FONT_H, height=40,
+                                      text_color="#FFFFFF", fg_color=PRIMARY,
+                                      hover_color="#006CBE", command=self._toggle_run)
+        self._run_btn.pack(side="left", fill="x", expand=True)
+        self._save_btn = ctk.CTkButton(actions, text="💾 Save", width=90, height=40,
+                                       font=FONT_S, fg_color=CARD, hover_color=HOVER,
+                                       border_width=1, border_color=BORDER,
+                                       command=self._save)
+        self._save_btn.pack(side="left", padx=(8, 0))
+        self._status = StatusBadge(actions)
+        self._status.pack(side="left", padx=(8, 0))
+
+        out_label = ctk.CTkLabel(right, text="Output & errors", font=FONT_XS,
+                                 text_color=MUTED)
+        out_wrap = ctk.CTkFrame(right, fg_color=CARD, corner_radius=6,
+                                border_width=1, border_color=BORDER)
+        self._output = tk.Text(out_wrap, height=4, font=("Consolas", 9), wrap="word",
+                               relief="flat", bd=0, highlightthickness=0,
+                               padx=8, pady=6, state="disabled")
+        self._output.pack(fill="x", padx=4, pady=4)
+        theme_tk(self._output, bg=CARD, fg=MUTED)
+
+        # Bottom-up, so the output box and buttons always get their room and
+        # the editor takes whatever height is left.
+        out_wrap.pack(side="bottom", fill="x")
+        out_label.pack(side="bottom", anchor="w", pady=(8, 2))
+        actions.pack(side="bottom", fill="x")
+        ed_wrap.pack(side="top", fill="both", expand=True, pady=(4, 8))
+
+
+    # ── List / editor ─────────────────────────────────────────────────────────
+    def _reload_list(self, select=None):
+        names = self._mgr.list_scripts()
+        self._names = names
+        self._list.delete(0, "end")
+        for n in names:
+            dot = "●  " if self._mgr.is_running(n) else "    "
+            self._list.insert("end", dot + n[:-4])
+        target = select or self._current
+        if target in names:
+            i = names.index(target)
+            self._list.selection_clear(0, "end")
+            self._list.selection_set(i)
+            self._list.see(i)
+            if target != self._current:
+                self._open(target)
+        elif names:
+            self._list.selection_set(0)
+            self._open(names[0])
+        else:
+            self._open(None)
+
+    def _on_select(self, _e=None):
+        sel = self._list.curselection()
+        if not sel:
+            return
+        name = self._names[sel[0]]
+        if name != self._current:
+            self._save_if_dirty()
+            self._open(name)
+
+    def _open(self, name):
+        self._current = name
+        self._loading = True
+        self._editor.configure(state="normal")
+        self._editor.delete("1.0", "end")
+        if name:
+            try:
+                self._editor.insert("1.0", self._mgr.read(name))
+            except Exception as e:
+                self._editor.insert("1.0", f"; Couldn't open this file: {e}")
+            self._name_label.configure(text=name[:-4])
+        else:
+            self._editor.configure(state="disabled")
+            self._name_label.configure(text="No scripts yet — click + New or Import…")
+        self._editor.edit_reset()
+        self._editor.edit_modified(False)
+        self._dirty = False
+        self._loading = False
+        self._shown_output = None
+        self._refresh_state()
+
+    def _on_modified(self, _e=None):
+        if self._editor.edit_modified():
+            if not self._loading and self._current:
+                self._dirty = True
+                self._name_label.configure(text=self._current[:-4] + "  •  not saved")
+            self._editor.edit_modified(False)
+
+    def _save(self):
+        if not self._current:
+            return
+        try:
+            self._mgr.write(self._current, self._editor.get("1.0", "end-1c"))
+            self._dirty = False
+            self._name_label.configure(text=self._current[:-4])
+        except Exception as e:
+            log.exception("Could not save script")
+            messagebox.showerror("Macro Maker", f"Couldn't save the script:\n{e}")
+
+    def _save_if_dirty(self):
+        if self._dirty:
+            self._save()
+
+    # ── File actions ──────────────────────────────────────────────────────────
+    def _new(self):
+        name = simpledialog.askstring("New script", "Name for the new script:",
+                                      parent=self)
+        if not name:
+            return
+        self._save_if_dirty()
+        fname = self._mgr.unique_name(name)
+        self._mgr.write(fname, NEW_SCRIPT_TEMPLATE)
+        self._reload_list(select=fname)
+        self._editor.focus_set()
+
+    def _import(self):
+        from tkinter import filedialog
+        paths = filedialog.askopenfilenames(
+            title="Import AutoHotkey scripts", parent=self,
+            filetypes=[("AutoHotkey scripts", "*.ahk"), ("All files", "*.*")])
+        if not paths:
+            return
+        self._save_if_dirty()
+        last = None
+        for p in paths:
+            try:
+                with open(p, encoding="utf-8-sig", errors="replace") as f:
+                    text = f.read()
+                last = self._mgr.unique_name(os.path.splitext(os.path.basename(p))[0])
+                self._mgr.write(last, text)
+            except Exception as e:
+                messagebox.showerror("Macro Maker", f"Couldn't import {p}:\n{e}")
+        if last:
+            self._reload_list(select=last)
+
+    def _open_folder(self):
+        try:
+            os.startfile(SCRIPTS_DIR)
+        except Exception as e:
+            messagebox.showerror("Macro Maker", str(e))
+
+    def _delete(self):
+        if not self._current:
+            return
+        if not messagebox.askyesno("Delete script",
+                                   f'Delete "{self._current[:-4]}"? This can\'t be undone.',
+                                   parent=self):
+            return
+        self._mgr.stop(self._current)
+        try:
+            os.remove(self._mgr.path(self._current))
+        except OSError as e:
+            messagebox.showerror("Macro Maker", f"Couldn't delete it:\n{e}")
+            return
+        self._current = None
+        self._reload_list()
+
+    def _rename(self):
+        if not self._current:
+            return
+        if self._mgr.is_running(self._current):
+            messagebox.showinfo("Rename", "Stop the script before renaming it.", parent=self)
+            return
+        new = simpledialog.askstring("Rename script", "New name:", parent=self,
+                                     initialvalue=self._current[:-4])
+        if not new or new.strip() == self._current[:-4]:
+            return
+        self._save_if_dirty()
+        fname = self._mgr.unique_name(new)
+        os.replace(self._mgr.path(self._current), self._mgr.path(fname))
+        self._current = fname
+        self._reload_list(select=fname)
+
+    # ── Running ───────────────────────────────────────────────────────────────
+    def _toggle_run(self):
+        if not self._current:
+            return
+        if self._mgr.is_running(self._current):
+            self._mgr.stop(self._current)
+        else:
+            self._save()
+            try:
+                self._mgr.run(self._current)
+            except Exception as e:
+                log.exception("Could not start script")
+                messagebox.showerror("Macro Maker", f"Couldn't start the script:\n{e}")
+        self._shown_output = None
+        self._refresh_state()
+        self._reload_list()
+
+    def stop_all(self):
+        self._mgr.stop_all()
+        self._refresh_state()
+        self._reload_list()
+
+    def running_count(self) -> int:
+        return len(self._mgr.running_names())
+
+    def _refresh_state(self):
+        name = self._current
+        sp = self._mgr.get(name) if name else None
+        running = bool(sp and sp.running)
+        self._run_btn.configure(
+            text="⏹   Stop" if running else "▶   Run",
+            fg_color=DANGER if running else PRIMARY,
+            hover_color="#B52F32" if running else "#006CBE",
+            state="normal" if name else "disabled")
+        if running:
+            self._status.set_running(True, text="Running")
+        elif sp and sp.exit_code not in (None, 0) and sp.text():
+            self._status.set_error()
+        else:
+            self._status.set_running(False)
+        text = sp.text() if sp else ""
+        if not text and sp and not running:
+            text = f"Script ended (exit code {sp.exit_code})."
+        if text != self._shown_output:
+            self._shown_output = text
+            self._output.configure(state="normal")
+            self._output.delete("1.0", "end")
+            self._output.insert("1.0", text)
+            self._output.see("end")
+            self._output.configure(state="disabled")
+
+    def _poll(self):
+        try:
+            before = getattr(self, "_running_before", set())
+            now = set(self._mgr.running_names())
+            if now != before:
+                self._running_before = now
+                self._reload_list()
+            self._hk.paused = bool(now) and self._pause_var.get()
+            self._refresh_state()
+        except Exception:
+            log.exception("Script status update failed")
+        self.after(500, self._poll)
+
+    # ── Saved settings ────────────────────────────────────────────────────────
+    def persist_vars(self) -> dict:
+        return {"pause_hotkeys": self._pause_var}
+
+    def after_restore(self):
+        pass
+
+    def cleanup(self):
+        self._save_if_dirty()
+        self._mgr.stop_all()
+        self._hk.paused = False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1651,7 +2003,12 @@ class App(ctk.CTk):
                  self._ac_panel._toggle),
                 ("Mouse Jiggler", lambda: self._jiggle_panel._jiggler.running,
                  self._jiggle_panel._toggle),
-            ])
+            ],
+            extra_items=[
+                ("Stop all scripts", self._scripts_panel.stop_all,
+                 lambda: self._scripts_panel.running_count() > 0),
+            ],
+            status_extra=self._scripts_status)
         self._tray.start()
         self._tray_state = None
         self._current_tab = "Auto Clicker"
@@ -1725,7 +2082,7 @@ class App(ctk.CTk):
         self._nav_btns: list[ctk.CTkButton] = []
 
         for icon, label in [("🖱", "Auto Clicker"), ("⌨", "Macro Maker"), ("↔", "Mouse Jiggler"),
-                            ("⚙", "Settings")]:
+                            ("📜", "Scripts"), ("⚙", "Settings")]:
             btn = ctk.CTkButton(
                 nav,
                 text=f"  {icon}  {label}",
@@ -1750,11 +2107,13 @@ class App(ctk.CTk):
         self._ac_panel = AutoClickerPanel(self._content, self._hk_mgr)
         self._macro_panel = MacroPanel(self._content, self._hk_mgr)
         self._jiggle_panel = JigglerPanel(self._content)
+        self._scripts_panel = ScriptsPanel(self._content, self._hk_mgr)
         self._settings_panel = SettingsPanel(self._content, self)
         self._panels = {
             "Auto Clicker": self._ac_panel,
             "Macro Maker": self._macro_panel,
             "Mouse Jiggler": self._jiggle_panel,
+            "Scripts": self._scripts_panel,
             "Settings": self._settings_panel,
         }
 
@@ -1882,12 +2241,17 @@ class App(ctk.CTk):
     def _restart_into(self, exe: str):
         self._quit(before_destroy=lambda: updater.launch_new(exe))
 
+    def _scripts_status(self) -> str:
+        n = self._scripts_panel.running_count()
+        return "" if not n else f"{n} script{'s' if n > 1 else ''} running"
+
     def _tick(self):
         # Once a second: refresh the tray (hotkeys toggle things from other
         # threads) and save settings if anything changed since the last save.
         try:
             state = (self._ac_panel._clicker.running,
-                     self._jiggle_panel._jiggler.running)
+                     self._jiggle_panel._jiggler.running,
+                     self._scripts_panel.running_count())
             if state != self._tray_state:
                 self._tray_state = state
                 self._tray.refresh()
@@ -1948,6 +2312,7 @@ class App(ctk.CTk):
         self._ac_panel.cleanup()
         self._macro_panel.cleanup()
         self._jiggle_panel.cleanup()
+        self._scripts_panel.cleanup()
         self._hk.stop()
         self.destroy()
 

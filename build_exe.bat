@@ -14,7 +14,15 @@ if errorlevel 1 (
 )
 
 echo  Installing build dependencies...
-pip install pyinstaller customtkinter pyautogui pynput pillow pystray --quiet --upgrade
+pip install pyinstaller "customtkinter<6" pyautogui pynput pillow pystray --quiet --upgrade
+
+echo  Getting the AutoHotkey v2 engine for the Scripts page...
+python tools\get_ahk.py
+if errorlevel 1 (
+    echo  [ERROR] Could not download the AutoHotkey engine.
+    pause
+    exit /b 1
+)
 
 echo.
 echo  Building .exe (this takes ~30 seconds)...
@@ -26,6 +34,9 @@ pyinstaller ^
     --name "MacroMaker" ^
     --icon icon.ico ^
     --add-data "icon.ico;." ^
+    --add-binary "ahk\AutoHotkey64.exe;ahk" ^
+    --add-data "ahk\license.txt;ahk" ^
+    --add-data "ahk\version.txt;ahk" ^
     --add-data "auto_clicker.py;." ^
     --add-data "macro_runner.py;." ^
     --add-data "hotkeys.py;." ^

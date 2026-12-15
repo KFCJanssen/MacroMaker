@@ -36,7 +36,12 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Smoke test (app, tray, settings, theme, single instance)
+      - name: Get AutoHotkey v2 engine
+        if: steps.ver.outputs.exists == 'false'
+        shell: bash
+        run: python tools/get_ahk.py
+
+      - name: Smoke test (app, tray, settings, theme, scripts, single instance)
         if: steps.ver.outputs.exists == 'false'
         timeout-minutes: 8
         shell: bash
@@ -51,6 +56,8 @@ jobs:
           pip install pyinstaller
           pyinstaller --onefile --windowed --name MacroMaker \
             --icon icon.ico --add-data "icon.ico;." \
+            --add-binary "ahk/AutoHotkey64.exe;ahk" \
+            --add-data "ahk/license.txt;ahk" --add-data "ahk/version.txt;ahk" \
             --hidden-import pynput.keyboard._win32 \
             --hidden-import pynput.mouse._win32 \
             --hidden-import pystray._win32 \

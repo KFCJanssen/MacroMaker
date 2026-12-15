@@ -52,6 +52,14 @@ Double-click `build_exe.bat`. The result lands in `dist\MacroMaker.exe`.
 - **Left-click** the tray icon to bring the window back
 - **Right-click** for a menu: open, turn the Auto Clicker / Mouse Jiggler on or off, or **Quit**
 
+### Scripts (AutoHotkey v2)
+- Run **AutoHotkey v2** scripts straight from Macro Maker — **no AutoHotkey install needed**, the engine is built in
+- Paste a script into the editor (**+ New**) or **Import…** existing `.ahk` files; they're kept in `%APPDATA%\MacroMaker\scripts`
+- **Run / Stop** per script, with any start-up errors (and anything the script prints with `FileAppend(..., "*")`) shown under the editor
+- **Pause Macro Maker's hotkeys while a script runs** (on by default), so scripts can use F6–F9 without also triggering the auto clicker or macros
+- Scripts stop automatically when Macro Maker quits — even if it crashes — and the tray menu has **Stop all scripts**
+- Only AutoHotkey **v2** scripts are supported (v1 scripts need converting)
+
 ### Settings page
 - **Start with Windows** — opens quietly in the tray when you log in
 - **Close button hides to tray** — turn off if you'd rather the X quits
@@ -81,6 +89,7 @@ All hotkeys are configurable from the app UI.
 
 ## Changelog
 
+- **1.9** — Scripts page: run AutoHotkey v2 scripts with the built-in engine
 - **1.8** — Settings page: start with Windows, light/dark theme, close-to-tray option, automatic updates
 - **1.7** — Wait between repeats, playback speed & timing variation, remembers settings, single instance, error log
 - **1.6** — Same ⚡ icon for the .exe, window, taskbar (also when pinned) and tray
@@ -94,3 +103,11 @@ All hotkeys are configurable from the app UI.
 ## Releasing a new version
 
 Bump the number in `VERSION` (and the changelog above) and push to `main`. GitHub Actions builds `MacroMaker.exe` and publishes the release automatically.
+
+## Third-party software
+
+Macro Maker includes the unmodified **AutoHotkey v2** engine (`AutoHotkey64.exe`) to run scripts.
+AutoHotkey is free software by Chris Mallett, Steve Gray and others, licensed under the
+[GNU GPL v2](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html); its licence is bundled as `ahk/license.txt`
+and its source code is at <https://github.com/AutoHotkey/AutoHotkey>. The build downloads it with
+`tools/get_ahk.py`, which checks the SHA256 hash AutoHotkey publishes.

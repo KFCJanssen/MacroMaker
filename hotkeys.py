@@ -28,6 +28,7 @@ class HotkeyManager:
 
     def __init__(self):
         self._bindings = {}  # key_name -> callback
+        self.paused = False  # True while an AutoHotkey script is running
         self._listener = None
         self._lock = threading.Lock()
 
@@ -61,6 +62,8 @@ class HotkeyManager:
             self._listener = None
 
     def _on_press(self, key):
+        if self.paused:
+            return
         for key_name, cb in list(self._bindings.items()):
             target = KEY_MAP.get(key_name)
             if target and key == target:

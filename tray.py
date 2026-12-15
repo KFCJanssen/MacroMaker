@@ -50,15 +50,19 @@ def icon_path() -> str:
 
 
 class TrayIcon:
-    def __init__(self, schedule, on_show, on_quit, toggles):
+    def __init__(self, schedule, on_show, on_quit, toggles,
+                 extra_items=(), status_extra=None):
         """
         schedule(fn)  – run fn on the Tk thread (e.g. lambda fn: app.after(0, fn))
         on_show()     – bring the window back
         on_quit()     – really exit the app
         toggles       – list of (label, is_on: () -> bool, toggle: () -> None)
+        extra_items   – list of (label, action: () -> None, visible: () -> bool)
+        status_extra  – () -> str, appended to the tooltip (e.g. "1 script running")
         """
         self._schedule = schedule
         self._toggles = toggles
+        self._status_extra = status_extra
 
         items = [pystray.MenuItem("Open Macro Maker",
                                   self._action(on_show), default=True),
@@ -66,6 +70,9 @@ class TrayIcon:
         for label, is_on, toggle in toggles:
             items.append(pystray.MenuItem(label, self._action(toggle),
                                           checked=self._checked(is_on)))
+        for label, action, visible in extra_items:
+            items.append(pystray.MenuItem(label, self._action(action),
+                                          visible=self._checked(visible)))
         items += [pystray.Menu.SEPARATOR,
                   pystray.MenuItem("Quit", self._action(on_quit))]
 
@@ -95,8 +102,13 @@ class TrayIcon:
 
     def refresh(self):
         """Call after a toggle changes so the check marks and tooltip update."""
-        on = [label for label, is_on, _ in self._toggles if is_on()]
-        self._icon.title = "Macro Maker" + (f" — {', '.join(on)} on" if on else "")
+        parts = [f"{label} on" for label, is_on, _ in self._toggles if is_on()]
+        if self._status_extra:
+            extra = self._status_extra()
+            if extra:
+                parts.append(extra)
+        title = "Macro Maker" + (f" — {', '.join(parts)}" if parts else "")
+        self._icon.title = title[:127]   # Windows tooltip limit
         self._icon.update_menu()
 
     def notify(self, message: str):
