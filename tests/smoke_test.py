@@ -47,6 +47,8 @@ run_app(lambda app: [
     (4200, lambda: app._ac_panel._interval_var.set("1234")),
     (4200, lambda: app._macro_panel._gap_var.set("2.5")),
     (4200, lambda: app._macro_panel._speed_var.set("2×")),
+    (4100, lambda: app._select_nav("Auto Fisher")),
+    (4150, lambda: (app._ac_panel._mode_var.set("Hold"), app._ac_panel._on_mode_change())),
     (4200, lambda: app._select_nav("Mouse Jiggler")),
     (4400, lambda: (app._settings_panel.theme_var.set("Light"),
                     app._settings_panel.apply_theme())),

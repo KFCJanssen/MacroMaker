@@ -28,6 +28,7 @@ Double-click `build_exe.bat`. The result lands in `dist\MacroMaker.exe`.
 - Left / Right / Middle mouse button
 - Repeat forever or stop after N clicks
 - **Toggle hotkey** (default F6) — works while you're in any other window
+- **Hold mode** — keeps the button pressed instead of clicking (e.g. AFK mining a cobblestone generator in Minecraft). It holds only while the window you started it in is in front, and lets go when you switch windows or a game menu / AFK check opens
 
 ### Macro Maker
 - **⏺ Record** (default F9) — captures mouse moves, clicks, key presses and scrolls with their real timing (10 ms resolution), then turns them into editable steps
@@ -39,6 +40,14 @@ Double-click `build_exe.bat`. The result lands in `dist\MacroMaker.exe`.
 - **Start hotkey** (default F7) and **Stop hotkey** (default F8) — work globally
 - 💾 Save macros and 📂 reload them later (stored in `%APPDATA%\MacroMaker\macros.json`)
 - On Windows, playback uses the legacy `mouse_event` / `SetCursorPos` input path (like TinyTask), so it also works in games that ignore normal simulated input
+
+### Auto Fisher (Minecraft)
+- Casts, waits for the **“Fishing Bobber splashes”** subtitle, reels in and casts again — the bite is read from the game's own subtitle, so it works at any time of day and in any water
+- One-time setup: turn on **Show Subtitles** in Minecraft, cast, press **F4** when the splash line shows and pick it — Macro Maker learns what it looks like at your GUI scale
+- **F10** in Minecraft starts / stops it (both keys can be changed)
+- **Pauses and beeps when a menu, chat or AFK-check screen opens** so you can answer it yourself, then carries on
+- Ignores the splash of the previous catch, casts again if nothing bites for 45 s, and stops (with a beep) if that keeps happening — e.g. a broken rod
+- Slightly random delays before reeling in and recasting
 
 ### Mouse Jiggler
 - Nudges the mouse a few pixels and straight back, so your PC doesn't sleep and games like Roblox don't kick you for being idle
@@ -89,6 +98,7 @@ All hotkeys are configurable from the app UI.
 
 ## Changelog
 
+- **1.10** — Auto Fisher for Minecraft, Hold mode for the auto clicker
 - **1.9** — Scripts page: run AutoHotkey v2 scripts with the built-in engine
 - **1.8** — Settings page: start with Windows, light/dark theme, close-to-tray option, automatic updates
 - **1.7** — Wait between repeats, playback speed & timing variation, remembers settings, single instance, error log

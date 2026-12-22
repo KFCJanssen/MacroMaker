@@ -19,6 +19,8 @@ from auto_clicker import AutoClicker
 from macro_runner import MacroRunner, MacroStep
 from macro_recorder import MacroRecorder
 from mouse_jiggler import MouseJiggler
+from fisher import AutoFisher, SplashMatcher, find_lines, subtitle_area
+import win_input
 from tray import TrayIcon, icon_path
 from scripts import (ScriptManager, NEW_SCRIPT_TEMPLATE, find_engine,
                      engine_version)
@@ -88,7 +90,7 @@ def _get_save_dir() -> str:
     os.makedirs(d, exist_ok=True)
     return d
 
-APP_VERSION = "1.9"
+APP_VERSION = "1.10"
 
 SAVE_DIR  = _get_save_dir()
 SAVE_FILE = os.path.join(SAVE_DIR, "macros.json")
@@ -189,6 +191,7 @@ class AutoClickerPanel(ctk.CTkScrollableFrame):
                          scrollbar_button_hover_color=HOVER, **kwargs)
         self._hk = hotkey_mgr
         self._clicker = AutoClicker(on_status_change=self._on_status)
+        self._clicker.on_hold_state = self._on_hold_state
         self._hotkey_key = "f6"
         self._build_ui()
         self._rebind_hotkey()
@@ -198,11 +201,28 @@ class AutoClickerPanel(ctk.CTkScrollableFrame):
         ctk.CTkLabel(self, text="Auto Clicker", font=FONT_TITLE,
                      text_color=FG).pack(anchor="w", padx=24, pady=(20, 2))
         ctk.CTkLabel(self,
-                     text="Automatically click at a set interval. "
+                     text="Automatically click at a set interval, or hold a button down. "
                           "Use the hotkey to toggle from any window.",
                      font=FONT_S, text_color=MUTED,
                      wraplength=520, justify="left").pack(
             anchor="w", padx=24, pady=(0, 4))
+
+        separator(self)
+
+        # ── MODE ──────────────────────────────────────────────────────────────
+        section_label(self, "Mode")
+        mode_row = SettingsRow(self, "What to do",
+                               "Click repeatedly, or hold the button down (e.g. mining in Minecraft)")
+        mode_row.pack(fill="x", padx=24, pady=(0, 4))
+        self._mode_var = tk.StringVar(value="Click")
+        mode_row.add_widget(ctk.CTkSegmentedButton(
+            mode_row, values=["Click", "Hold"], variable=self._mode_var,
+            command=lambda _v: self._on_mode_change(), font=FONT_S,
+            selected_color=PRIMARY, selected_hover_color="#006CBE"))
+        self._mode_hint = ctk.CTkLabel(
+            self, text="", font=FONT_XS, text_color=MUTED,
+            wraplength=560, justify="left")
+        self._mode_hint.pack(anchor="w", padx=24, pady=(0, 4))
 
         separator(self)
 
@@ -376,6 +396,19 @@ class AutoClickerPanel(ctk.CTkScrollableFrame):
         state = "disabled" if self._loop_var.get() else "normal"
         self._count_entry.configure(state=state)
 
+    def _on_mode_change(self):
+        if self._mode_var.get() == "Hold":
+            self._mode_hint.configure(text=(
+                "Hold: start it with the hotkey from inside the game (or press Start, then "
+                "click into the game). The button stays pressed while that window is in front "
+                "and is let go when you switch windows or a game menu / AFK check opens. "
+                "Interval, location and repeat don't apply."))
+        else:
+            self._mode_hint.configure(text="")
+
+    def _on_hold_state(self, text):
+        self.after(0, lambda: self._status.set_running(True, text=text[:22]))
+
     def _pick_position(self):
         root = self.winfo_toplevel()
         def got(x, y):
@@ -404,6 +437,7 @@ class AutoClickerPanel(ctk.CTkScrollableFrame):
         except ValueError:
             pass
         self._clicker.button        = self._btn_var.get()
+        self._clicker.mode          = "hold" if self._mode_var.get() == "Hold" else "click"
         self._clicker.repeat_forever = self._loop_var.get()
         try:
             self._clicker.repeat_count = int(self._count_var.get())
@@ -430,11 +464,13 @@ class AutoClickerPanel(ctk.CTkScrollableFrame):
         return {"interval": self._interval_var, "follow": self._follow_var,
                 "fixed": self._fixed_var, "x": self._x_var, "y": self._y_var,
                 "button": self._btn_var, "loop": self._loop_var,
-                "count": self._count_var, "hotkey": self._hk_var}
+                "count": self._count_var, "hotkey": self._hk_var,
+                "mode": self._mode_var}
 
     def after_restore(self):
         self._update_pos_state()
         self._on_loop_toggle()
+        self._on_mode_change()
         self._rebind_hotkey()
 
     def cleanup(self):
@@ -1054,6 +1090,250 @@ class ScriptsPanel(ctk.CTkFrame):
         self._save_if_dirty()
         self._mgr.stop_all()
         self._hk.paused = False
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  AUTO FISHER PANEL (Minecraft)
+# ─────────────────────────────────────────────────────────────────────────────
+class FisherPanel(ctk.CTkScrollableFrame):
+    def __init__(self, master, hotkey_mgr: HotkeyManager, **kwargs):
+        super().__init__(master, fg_color="transparent",
+                         scrollbar_button_color=BORDER,
+                         scrollbar_button_hover_color=HOVER, **kwargs)
+        self._hk = hotkey_mgr
+        self.notify = None                 # set by the app: tray notification
+        self._fisher = AutoFisher(on_status=self._on_fish_status,
+                                  on_alert=self._on_alert,
+                                  on_stopped=self._on_stopped)
+        self._toggle_key = None
+        self._learn_key = None
+        self._preview_img = None
+        self._build_ui()
+        self._load_template()
+        self._rebind_hotkeys()
+
+    # ── UI ────────────────────────────────────────────────────────────────────
+    def _build_ui(self):
+        ctk.CTkLabel(self, text="Auto Fisher", font=FONT_TITLE,
+                     text_color=FG).pack(anchor="w", padx=24, pady=(20, 2))
+        ctk.CTkLabel(self,
+                     text="Fishes in Minecraft for you: casts, waits for the "
+                          "\u201cFishing Bobber splashes\u201d subtitle, reels in and casts again.",
+                     font=FONT_S, text_color=MUTED, wraplength=560,
+                     justify="left").pack(anchor="w", padx=24, pady=(0, 4))
+        separator(self)
+
+        # ── SETUP ─────────────────────────────────────────────────────────────
+        section_label(self, "Setup (once)")
+        self._steps = ctk.CTkLabel(self, text="", font=FONT_S, text_color=FG,
+                                   wraplength=560, justify="left")
+        self._steps.pack(anchor="w", padx=24, pady=(0, 8))
+
+        row = SettingsRow(self, "Splash line", "What the fisher looks for")
+        row.pack(fill="x", padx=24, pady=(0, 4))
+        self._preview = ctk.CTkLabel(row, text="Not learned yet", font=FONT_S,
+                                     text_color=MUTED)
+        row.add_widget(self._preview)
+
+        row = SettingsRow(self, "Learn hotkey",
+                          "Press in Minecraft while the splash subtitle is showing")
+        row.pack(fill="x", padx=24, pady=(0, 4))
+        self._learn_var = tk.StringVar(value="F4")
+        row.add_widget(ctk.CTkOptionMenu(
+            row, variable=self._learn_var, values=[k.upper() for k in AVAILABLE_KEYS],
+            width=80, font=FONT_M, command=lambda _v: self._rebind_hotkeys()))
+        separator(self)
+
+        # ── FISHING ───────────────────────────────────────────────────────────
+        section_label(self, "Fishing")
+        row = SettingsRow(self, "Pause & beep when a menu or chat opens",
+                          "So you can do the server's AFK check yourself — it carries on after")
+        row.pack(fill="x", padx=24, pady=(0, 8))
+        self._menu_var = tk.BooleanVar(value=True)
+        row.add_widget(W10Toggle(row, variable=self._menu_var))
+
+        row = SettingsRow(self, "Cast again if nothing bites within",
+                          "Reels in and casts again (stops after 4 times in a row)")
+        row.pack(fill="x", padx=24, pady=(0, 8))
+        box = ctk.CTkFrame(row, fg_color="transparent")
+        self._timeout_var = tk.StringVar(value="45")
+        ctk.CTkEntry(box, textvariable=self._timeout_var, width=60, fg_color=CARD,
+                     border_color=BORDER, font=FONT_M).pack(side="left")
+        ctk.CTkLabel(box, text="sec", font=FONT_S, text_color=MUTED).pack(side="left", padx=(4, 0))
+        row.add_widget(box)
+
+        row = SettingsRow(self, "Start / stop hotkey", "Press in Minecraft to start or stop fishing")
+        row.pack(fill="x", padx=24, pady=(0, 4))
+        self._toggle_var = tk.StringVar(value="F10")
+        row.add_widget(ctk.CTkOptionMenu(
+            row, variable=self._toggle_var, values=[k.upper() for k in AVAILABLE_KEYS],
+            width=80, font=FONT_M, command=lambda _v: self._rebind_hotkeys()))
+        separator(self)
+
+        # ── CONTROLS ──────────────────────────────────────────────────────────
+        ctrl = ctk.CTkFrame(self, fg_color="transparent")
+        ctrl.pack(fill="x", padx=24, pady=(4, 4))
+        self._toggle_btn = ctk.CTkButton(
+            ctrl, text="▶   Start fishing", font=FONT_H, height=44, text_color="#FFFFFF",
+            fg_color=PRIMARY, hover_color="#006CBE", command=self._toggle)
+        self._toggle_btn.pack(side="left", fill="x", expand=True)
+        self._badge = StatusBadge(ctrl)
+        self._badge.pack(side="left", padx=(12, 0))
+        self._status_label = ctk.CTkLabel(self, text="", font=FONT_XS, text_color=MUTED,
+                                          wraplength=560, justify="left")
+        self._status_label.pack(anchor="w", padx=24, pady=(0, 24))
+        self._update_steps()
+
+    def _update_steps(self):
+        self._steps.configure(text=(
+            "1.  In Minecraft: Options \u2192 Music & Sounds \u2192 Show Subtitles: ON\n"
+            f"2.  Cast your rod. When \u201cFishing Bobber splashes\u201d appears in the bottom-right, "
+            f"press {self._learn_var.get()}\n"
+            "3.  Pick that line in the window that opens. Done \u2014 "
+            f"now press {self._toggle_var.get()} in Minecraft to start fishing.\n"
+            "Learn it again if you change Minecraft's GUI scale or window size."))
+
+    # ── Hotkeys ───────────────────────────────────────────────────────────────
+    def _rebind_hotkeys(self):
+        for k in (self._toggle_key, self._learn_key):
+            if k:
+                self._hk.unbind(k)
+        self._toggle_key = self._toggle_var.get().lower()
+        self._learn_key = self._learn_var.get().lower()
+        self._hk.bind(self._toggle_key, lambda: self.after(0, self._toggle))
+        self._hk.bind(self._learn_key, lambda: self.after(0, self._learn))
+        self._update_steps()
+
+    # ── Learning the splash line ──────────────────────────────────────────────
+    def _template_path(self):
+        return os.path.join(SAVE_DIR, "fisher_splash.png")
+
+    def _load_template(self):
+        try:
+            from PIL import Image
+            img = Image.open(self._template_path()).convert("RGB")
+            self._set_template(img, save=False)
+        except FileNotFoundError:
+            pass
+        except Exception:
+            log.exception("Could not load the learned splash line")
+
+    def _set_template(self, img, save=True):
+        self._fisher.matcher = SplashMatcher(img)
+        if save:
+            img.save(self._template_path())
+        scale = max(1, min(3, 260 // max(1, img.width)))
+        self._preview_img = ctk.CTkImage(light_image=img, dark_image=img,
+                                         size=(img.width * scale, img.height * scale))
+        self._preview.configure(image=self._preview_img, text="")
+
+    def _learn(self):
+        hwnd = win_input.foreground_window()
+        if not hwnd or win_input.is_own_window(hwnd):
+            messagebox.showinfo("Auto Fisher",
+                                f"Press {self._learn_var.get()} inside Minecraft while the "
+                                "\u201cFishing Bobber splashes\u201d subtitle is showing.")
+            return
+        rect = win_input.client_rect(hwnd)
+        img = win_input.grab(*subtitle_area(rect)) if rect else None
+        lines = find_lines(img) if img is not None else []
+        log.info("Auto fisher learn: %d subtitle line(s) found in %s",
+                 len(lines), win_input.window_exe(hwnd))
+        if not lines:
+            messagebox.showwarning("Auto Fisher",
+                                   "I couldn't find any subtitles. Check that Show Subtitles is on "
+                                   f"and press {self._learn_var.get()} while the splash line is visible.")
+            return
+        self._pick_line(lines)
+
+    def _pick_line(self, lines):
+        win = ctk.CTkToplevel(self)
+        win.title("Which line says \u201cFishing Bobber splashes\u201d?")
+        win.configure(fg_color=BG)
+        win.attributes("-topmost", True)
+        ctk.CTkLabel(win, text="Click the line that says \u201cFishing Bobber splashes\u201d:",
+                     font=FONT_H, text_color=FG).pack(padx=20, pady=(16, 8))
+        win._imgs = []
+        for line in lines:
+            img = line["image"]
+            scale = max(1, min(3, 420 // max(1, img.width)))
+            cimg = ctk.CTkImage(light_image=img, dark_image=img,
+                                size=(img.width * scale, img.height * scale))
+            win._imgs.append(cimg)
+
+            def choose(im=img):
+                try:
+                    self._set_template(im)
+                    self._status_label.configure(
+                        text=f"Learned! Press {self._toggle_var.get()} in Minecraft to start fishing.")
+                except Exception as e:
+                    messagebox.showerror("Auto Fisher", f"That line didn't work: {e}", parent=win)
+                    return
+                win.destroy()
+            ctk.CTkButton(win, image=cimg, text="", fg_color="#111111", hover_color=PRIMARY,
+                          command=choose).pack(padx=20, pady=4, fill="x")
+        ctk.CTkButton(win, text="None of these \u2014 try again", fg_color=CARD, hover_color=HOVER,
+                      border_width=1, border_color=BORDER, command=win.destroy).pack(pady=(8, 16))
+        win.after(100, lambda: (win.lift(), win.focus_force()))
+
+    # ── Running ───────────────────────────────────────────────────────────────
+    def _toggle(self):
+        if self._fisher.running:
+            self._fisher.stop()
+            return
+        if self._fisher.matcher is None:
+            messagebox.showinfo("Auto Fisher", "First teach it the splash line (see Setup).")
+            return
+        try:
+            self._fisher.bite_timeout_s = max(10, float(self._timeout_var.get().replace(",", ".")))
+        except ValueError:
+            self._fisher.bite_timeout_s = 45
+            self._timeout_var.set("45")
+        self._fisher.pause_on_menu = self._menu_var.get()
+        self._fisher.start()
+        self._toggle_btn.configure(text="⏹   Stop fishing", fg_color=DANGER, hover_color="#B52F32")
+        self._badge.set_running(True, text="Fishing")
+
+    def _on_fish_status(self, text):
+        self.after(0, lambda: self._status_label.configure(text=text))
+
+    def _on_alert(self, text):
+        def do():
+            try:
+                import winsound
+                for f in (880, 660, 880):
+                    winsound.Beep(f, 180)
+            except Exception:
+                self.bell()
+            if self.notify:
+                self.notify(text)
+        threading.Thread(target=do, daemon=True).start()
+
+    def _on_stopped(self, reason):
+        def do():
+            self._toggle_btn.configure(text="▶   Start fishing", fg_color=PRIMARY,
+                                       hover_color="#006CBE")
+            self._badge.set_running(False)
+            self._status_label.configure(
+                text=f"{reason}. Caught {self._fisher.catches} this time.")
+        self.after(0, do)
+
+    def is_running(self) -> bool:
+        return self._fisher.running
+
+    # ── Saved settings ────────────────────────────────────────────────────────
+    def persist_vars(self) -> dict:
+        return {"pause_on_menu": self._menu_var, "timeout": self._timeout_var,
+                "toggle_hotkey": self._toggle_var, "learn_hotkey": self._learn_var}
+
+    def after_restore(self):
+        self._rebind_hotkeys()
+
+    def cleanup(self):
+        self._fisher.stop()
+        for k in (self._toggle_key, self._learn_key):
+            if k:
+                self._hk.unbind(k)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2003,6 +2283,8 @@ class App(ctk.CTk):
                  self._ac_panel._toggle),
                 ("Mouse Jiggler", lambda: self._jiggle_panel._jiggler.running,
                  self._jiggle_panel._toggle),
+                ("Auto Fisher", self._fisher_panel.is_running,
+                 self._fisher_panel._toggle),
             ],
             extra_items=[
                 ("Stop all scripts", self._scripts_panel.stop_all,
@@ -2010,6 +2292,7 @@ class App(ctk.CTk):
             ],
             status_extra=self._scripts_status)
         self._tray.start()
+        self._fisher_panel.notify = self._tray.notify
         self._tray_state = None
         self._current_tab = "Auto Clicker"
 
@@ -2082,7 +2365,7 @@ class App(ctk.CTk):
         self._nav_btns: list[ctk.CTkButton] = []
 
         for icon, label in [("🖱", "Auto Clicker"), ("⌨", "Macro Maker"), ("↔", "Mouse Jiggler"),
-                            ("📜", "Scripts"), ("⚙", "Settings")]:
+                            ("🎣", "Auto Fisher"), ("📜", "Scripts"), ("⚙", "Settings")]:
             btn = ctk.CTkButton(
                 nav,
                 text=f"  {icon}  {label}",
@@ -2107,12 +2390,14 @@ class App(ctk.CTk):
         self._ac_panel = AutoClickerPanel(self._content, self._hk_mgr)
         self._macro_panel = MacroPanel(self._content, self._hk_mgr)
         self._jiggle_panel = JigglerPanel(self._content)
+        self._fisher_panel = FisherPanel(self._content, self._hk_mgr)
         self._scripts_panel = ScriptsPanel(self._content, self._hk_mgr)
         self._settings_panel = SettingsPanel(self._content, self)
         self._panels = {
             "Auto Clicker": self._ac_panel,
             "Macro Maker": self._macro_panel,
             "Mouse Jiggler": self._jiggle_panel,
+            "Auto Fisher": self._fisher_panel,
             "Scripts": self._scripts_panel,
             "Settings": self._settings_panel,
         }
@@ -2251,6 +2536,7 @@ class App(ctk.CTk):
         try:
             state = (self._ac_panel._clicker.running,
                      self._jiggle_panel._jiggler.running,
+                     self._fisher_panel.is_running(),
                      self._scripts_panel.running_count())
             if state != self._tray_state:
                 self._tray_state = state
@@ -2313,6 +2599,7 @@ class App(ctk.CTk):
         self._macro_panel.cleanup()
         self._jiggle_panel.cleanup()
         self._scripts_panel.cleanup()
+        self._fisher_panel.cleanup()
         self._hk.stop()
         self.destroy()
 

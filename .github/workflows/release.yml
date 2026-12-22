@@ -41,13 +41,14 @@ jobs:
         shell: bash
         run: python tools/get_ahk.py
 
-      - name: Smoke test (app, tray, settings, theme, scripts, single instance)
+      - name: Tests (app smoke test, auto fisher, hold mode)
         if: steps.ver.outputs.exists == 'false'
         timeout-minutes: 8
         shell: bash
         run: |
           pip install -r requirements.txt
           python tests/smoke_test.py
+          python tests/fisher_test.py
 
       - name: Build MacroMaker.exe
         if: steps.ver.outputs.exists == 'false'
